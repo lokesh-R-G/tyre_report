@@ -1,4 +1,5 @@
 export interface NormalizedTransactionEvent {
+  eventKey: string;
   id: string; // The UUID of the source Installation/Removal/Rotation
   timestamp: string; // ISO date
   transactionType: 'INSTALLATION' | 'REMOVAL' | 'ROTATION';

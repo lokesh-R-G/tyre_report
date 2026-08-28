@@ -55,6 +55,7 @@ export async function reconstructTimeline(vehicleId: string): Promise<Normalized
     // Note: To perfectly match TyreEvent timestamps, we could query TyreEvent.
     // However, Installation.installedAt is accurate.
     events.push({
+      eventKey: `INSTALLATION_${inst.id}`,
       id: inst.id,
       timestamp: inst.installedAt.toISOString(),
       transactionType: 'INSTALLATION',
@@ -68,6 +69,7 @@ export async function reconstructTimeline(vehicleId: string): Promise<Normalized
     // 2. REMOVAL EVENT (if it has one)
     inst.removals.forEach(rem => {
       events.push({
+        eventKey: `REMOVAL_${rem.id}`,
         id: rem.id,
         timestamp: rem.date.toISOString(),
         transactionType: 'REMOVAL',
@@ -110,6 +112,7 @@ export async function reconstructTimeline(vehicleId: string): Promise<Normalized
     
     if (primaryVeh) {
       events.push({
+        eventKey: `ROTATION_${ri.rotationId}_${ri.tyre.id}`,
         id: ri.rotationId,
         timestamp: ri.rotation.rotationDate.toISOString(),
         transactionType: 'ROTATION',
