@@ -1,0 +1,540 @@
+generator client {
+  provider        = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Company {
+  id        String   @id @default(uuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Brand {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  manufacturer String?
+  country      String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  tyres        Tyre[]
+
+  @@index([isActive])
+}
+
+model Vendor {
+  id           String             @id @default(uuid())
+  name         String
+  contact      String?
+  gst          String?            @unique
+  isActive     Boolean            @default(true)
+  capabilities VendorCapability[]
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  purchases    Purchase[]
+  retreadJobs  RetreadJob[]
+  scraps       Scrap[]
+}
+
+model VehicleType {
+  id          String                    @id @default(uuid())
+  name        String                    @unique
+  description String?
+  createdAt   DateTime                  @default(now())
+  updatedAt   DateTime                  @updatedAt
+  vehicles    Vehicle[]
+  positions   VehiclePositionTemplate[]
+}
+
+model VehiclePositionTemplate {
+  id            String         @id @default(uuid())
+  vehicleTypeId String
+  positionName  String
+  axleNumber    Int?
+  isStepney     Boolean        @default(false)
+  createdAt     DateTime       @default(now())
+  installations Installation[]
+  vehicleType   VehicleType    @relation(fields: [vehicleTypeId], references: [id])
+
+  @@unique([vehicleTypeId, positionName])
+}
+
+model Vehicle {
+  id            String               @id @default(uuid())
+  vehicleNumber String               @unique
+  vehicleTypeId String
+  status        VehicleStatus        @default(OPTIMAL)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  installations Installation[]
+  vehicleType   VehicleType          @relation(fields: [vehicleTypeId], references: [id])
+  odometerLogs  VehicleOdometerLog[]
+}
+
+model Configuration {
+  key         String   @id
+  value       String
+  dataType    String
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model Purchase {
+  id            String         @id @default(uuid())
+  invoiceNumber String
+  vendorId      String
+  purchaseDate  DateTime
+  totalCost     Float
+  createdAt     DateTime       @default(now())
+  vendor        Vendor         @relation(fields: [vendorId], references: [id])
+  items         PurchaseItem[]
+}
+
+model PurchaseItem {
+  id              String    @id @default(uuid())
+  purchaseId      String
+  baseCost        Float?
+  cgstPercent     Float?
+  sgstPercent     Float?
+  cgstAmount      Float?
+  sgstAmount      Float?
+  purchaseCost    Float
+  warrantyMonths  Int?
+  warrantyStart   DateTime?
+  manufactureDate DateTime?
+  purchaseDate    DateTime?
+  createdAt       DateTime  @default(now())
+  purchase        Purchase  @relation(fields: [purchaseId], references: [id])
+  tyre            Tyre?
+}
+
+model Tyre {
+  id                String                @id @default(uuid())
+  serialNo          String                @unique
+  brandId           String
+  purchaseItemId    String                @unique
+  type              TyreType
+  category          String?
+  operationalStatus TyreOperationalStatus @default(WAREHOUSE)
+  lifecycleState    LifecycleState        @default(ACTIVE)
+  totalDistance     Int                   @default(0)
+  retreadCount      Int                   @default(0)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  inspections       Inspection[]
+  installations     Installation[]
+  retreadJobs       RetreadJob[]
+  rotationItems     RotationItem[]
+  scrap             Scrap?
+  brand             Brand                 @relation(fields: [brandId], references: [id])
+  purchaseItem      PurchaseItem          @relation(fields: [purchaseItemId], references: [id])
+  events            TyreEvent[]
+}
+
+model Installation {
+  id                 String                  @id @default(uuid())
+  tyreId             String
+  vehicleId          String
+  positionTemplateId String
+  installedOdometer  Int
+  removedOdometer    Int?
+  distance           Int?
+  tyreFittingCost    Float?                  @default(0)
+  wheelFittingCost   Float?                  @default(0)
+  jackCost           Float?                  @default(0)
+  otherCost          Float?                  @default(0)
+  discountAmount     Float?                  @default(0)
+  installationCost   Float?                  @default(0)
+  installedAt        DateTime                @default(now())
+  removedAt          DateTime?
+  isActive           Boolean                 @default(true)
+  position           VehiclePositionTemplate @relation(fields: [positionTemplateId], references: [id])
+  tyre               Tyre                    @relation(fields: [tyreId], references: [id])
+  vehicle            Vehicle                 @relation(fields: [vehicleId], references: [id])
+  removals           Removal[]
+
+  @@unique([vehicleId, positionTemplateId], map: "active_position_idx")
+  @@unique([tyreId], map: "active_installation_idx")
+  @@index([tyreId])
+  @@index([vehicleId])
+}
+
+model Rotation {
+  id           String         @id @default(uuid())
+  rotationDate DateTime       @default(now())
+  rotationCost Float          @default(0)
+  rotationType RotationType
+  odometer     Int
+  reason       String?
+  createdAt    DateTime       @default(now())
+  items        RotationItem[]
+}
+
+model RotationItem {
+  id         String       @id @default(uuid())
+  rotationId String
+  tyreId     String
+  role       RotationRole
+  position   String
+  vehicleId  String?
+  rotation   Rotation     @relation(fields: [rotationId], references: [id], onDelete: Cascade)
+  tyre       Tyre         @relation(fields: [tyreId], references: [id])
+}
+
+model Removal {
+  id             String          @id @default(uuid())
+  tyreId         String
+  installationId String
+  removalReason  RemovalReason
+  odometer       Int
+  date           DateTime        @default(now())
+  notes          String?
+  condition      TyreCondition?
+  cost           Float?          @default(0)
+  installation   Installation    @relation(fields: [installationId], references: [id])
+  inspection     Inspection?
+  punctureRepair PunctureRepair?
+}
+
+model Inspection {
+  id                String             @id @default(uuid())
+  tyreId            String
+  removalId         String             @unique
+  inspectionDate    DateTime
+  treadDepthOuter   Float
+  treadDepthCenter  Float
+  treadDepthInner   Float
+  psi               Float?
+  visualCondition   VisualCondition
+  sidewallCondition SidewallCondition
+  beadCondition     BeadCondition
+  decision          InspectionDecision
+  notes             String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  tyre    Tyre    @relation(fields: [tyreId], references: [id])
+  removal Removal @relation(fields: [removalId], references: [id])
+}
+
+model RetreadJob {
+  id                    String           @id @default(uuid())
+  tyreId                String
+  vendorId              String
+  status                RetreadJobStatus @default(WAITING)
+  cost                  Float?
+  invoiceNumber         String?
+  baseCost              Decimal          @default(0)
+  transportCost         Decimal          @default(0)
+  cgstAmount            Decimal          @default(0)
+  sgstAmount            Decimal          @default(0)
+  discountAmount        Decimal          @default(0)
+  otherCost             Decimal          @default(0)
+  totalCost             Decimal          @default(0)
+  remarks               String?
+  createdDate           DateTime         @default(now())
+  sentDate              DateTime?
+  processingStartedDate DateTime?
+  receivedDate          DateTime?
+  completedDate         DateTime?
+  isActive              Boolean          @default(true)
+  tyre                  Tyre             @relation(fields: [tyreId], references: [id])
+  vendor                Vendor           @relation(fields: [vendorId], references: [id])
+
+  @@unique([tyreId], map: "active_retread_idx")
+  @@index([tyreId])
+}
+
+model Scrap {
+  id               String   @id @default(uuid())
+  tyreId           String   @unique
+  vendorId         String
+  disposalDate     DateTime @default(now())
+  disposalReason   String
+  revenueGenerated Float    @default(0)
+  weight           Float?
+  receiptNumber    String?
+  remarks          String?
+  tyre             Tyre     @relation(fields: [tyreId], references: [id])
+  vendor           Vendor   @relation(fields: [vendorId], references: [id])
+}
+
+model TyreEvent {
+  id          String    @id @default(uuid())
+  tyreId      String
+  eventType   EventType
+  date        DateTime  @default(now())
+  referenceId String?
+  description String?
+  tyre        Tyre      @relation(fields: [tyreId], references: [id])
+
+  @@index([tyreId, date])
+}
+
+model VehicleOdometerLog {
+  id        String   @id @default(uuid())
+  vehicleId String
+  odometer  Int
+  date      DateTime @default(now())
+  source    String
+  vehicle   Vehicle  @relation(fields: [vehicleId], references: [id])
+
+  @@index([vehicleId, date])
+}
+
+model AuditLog {
+  id          String   @id @default(uuid())
+  module      String
+  entityName  String
+  entityId    String
+  action      String
+  oldData     String?
+  newData     String?
+  performedBy String?
+  timestamp   DateTime @default(now())
+
+  @@index([entityName, entityId])
+}
+
+enum TyreOperationalStatus {
+  WAREHOUSE
+  INSTALLED
+  RETREAD
+  SCRAP
+}
+
+enum LifecycleState {
+  ACTIVE
+  INACTIVE
+  CLOSED
+}
+
+enum InspectionDecision {
+  REUSE
+  RETREAD
+  SCRAP
+}
+
+enum VisualCondition {
+  GOOD
+  MINOR_DAMAGE
+  MAJOR_DAMAGE
+  CUT
+  ABRASION
+}
+
+enum SidewallCondition {
+  GOOD
+  CRACK
+  CUT
+  BULGE
+  SEPARATION
+}
+
+enum BeadCondition {
+  GOOD
+  CUT
+  DAMAGED
+  BROKEN
+}
+
+enum RemovalReason {
+  WEAR
+  PUNCTURE
+  BURST
+  ACCIDENT
+  OTHER
+}
+
+enum TyreCondition {
+  GOOD
+  WORN_OUT
+  PUNCTURE
+  BURST
+  SIDEWALL_DAMAGE
+  BEAD_DAMAGE
+  CUT
+  UNEVEN_WEAR
+}
+
+enum RotationType {
+  ROUTINE
+  CORRECTIVE
+}
+
+enum RetreadJobStatus {
+  WAITING
+  SENT
+  PROCESSING
+  RECEIVED
+  COMPLETED
+}
+
+enum TyreType {
+  NEW
+  USED
+  RETREAD
+}
+
+enum VehicleStatus {
+  OPTIMAL
+  WARNING
+  CRITICAL
+}
+
+enum VendorCapability {
+  SUPPLIER
+  RETREADER
+  SCRAP_BUYER
+}
+
+enum RotationRole {
+  FROM
+  TO
+}
+
+enum EventType {
+  PURCHASE
+  INSTALLATION
+  ROTATION
+  REMOVAL
+  INSPECTION
+  RETREAD
+  SCRAP
+}
+
+enum RepairOutcome {
+  REFITTED
+  WAREHOUSE
+}
+
+enum RepairFailureReason {
+  CUT
+  ABRASION
+  SIDEWALL_DAMAGE
+  BEAD_DAMAGE
+  CASING_DAMAGE
+  MULTIPLE_PUNCTURES
+  OTHER
+}
+
+model PunctureRepair {
+  id              String               @id @default(uuid())
+  removalId       String               @unique
+  repairOutcome   RepairOutcome
+  failureReason   RepairFailureReason?
+  tyreFittingCost Decimal              @default(0)
+  tubeCost        Decimal              @default(0)
+  patchCost       Decimal              @default(0)
+  flapCost        Decimal              @default(0)
+  jackCost        Decimal              @default(0)
+  otherCost       Decimal              @default(0)
+  discountAmount  Decimal              @default(0)
+  totalRepairCost Decimal
+  remarks         String?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  removal Removal @relation(fields: [removalId], references: [id])
+}
+
+// ─── Authentication & Authorization ──────────────────────────────────────────
+
+model User {
+  id                 String    @id @default(uuid())
+  email              String    @unique
+  name               String
+  passwordHash       String
+  isActive           Boolean   @default(true)
+  mustChangePassword Boolean   @default(true)
+  failedLoginCount   Int       @default(0)
+  lockedUntil        DateTime?
+  lastLoginAt        DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  createdBy          String?
+
+  roles             UserRole[]
+  sessions          UserSession[]
+  refreshTokens     RefreshToken[]
+  passwordResetOtps PasswordResetOTP[]
+}
+
+model Role {
+  id          String  @id @default(uuid())
+  name        String  @unique
+  description String?
+
+  permissions RolePermission[]
+  users       UserRole[]
+}
+
+model Permission {
+  id       String @id @default(uuid())
+  resource String
+  action   String
+
+  roles RolePermission[]
+
+  @@unique([resource, action])
+}
+
+model RolePermission {
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRole {
+  userId String
+  roleId String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  token     String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  isRevoked Boolean   @default(false)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserSession {
+  id        String    @id @default(uuid())
+  userId    String
+  ipAddress String?
+  userAgent String?
+  loginAt   DateTime  @default(now())
+  logoutAt  DateTime?
+  isActive  Boolean   @default(true)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PasswordResetOTP {
+  id        String   @id @default(uuid())
+  userId    String
+  otpHash   String
+  expiresAt DateTime
+  isUsed    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
