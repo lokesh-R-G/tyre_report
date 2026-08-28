@@ -1,12 +1,18 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import './App.css';
-import { getVehicles, getTimeline } from './api';
+import { getVehicles, getTimeline, getTransaction, searchTyres, getTyreTimeline } from './api';
 import { format } from 'date-fns';
+import { generateTransactionReport } from './report/transactionReport';
 
 interface Vehicle {
   id: string;
   vehicleNumber: string;
   vehicleType: string;
+}
+
+interface Tyre {
+  id: string;
+  serialNo: string;
 }
 
 interface TransactionEvent {
@@ -16,6 +22,8 @@ interface TransactionEvent {
   transactionType: 'INSTALLATION' | 'REMOVAL' | 'ROTATION';
   tyre: { id: string; serialNo: string };
   vehicle: { id: string; vehicleNumber: string };
+  fromVehicle?: { id: string; vehicleNumber: string };
+  toVehicle?: { id: string; vehicleNumber: string };
   fromPosition?: { id: string; positionName: string };
   toPosition?: { id: string; positionName: string };
   odometer?: number | null;
@@ -24,26 +32,60 @@ interface TransactionEvent {
   metadata?: any;
 }
 
+interface HistoricalPositionState {
+  positionTemplateId: string;
+  positionName: string;
+  tyreId: string | null;
+  serialNo: string | null;
+  status: 'OCCUPIED' | 'EMPTY' | 'UNKNOWN';
+}
+
+interface HistoricalVehicleState {
+  vehicleId: string;
+  vehicleNumber: string;
+  vehicleTypeId: string;
+  timestamp: string;
+  positions: HistoricalPositionState[];
+}
+
 const displayNames: Record<string, string> = {
   'FL': 'Front Left', 'FR': 'Front Right',
   'RLI': 'Rear Left Inner', 'RLO': 'Rear Left Outer',
   'RRI': 'Rear Right Inner', 'RRO': 'Rear Right Outer',
   'RRLI': 'Rear Rear Left Inner', 'RRLO': 'Rear Rear Left Outer',
   'RRRI': 'Rear Rear Right Inner', 'RRRO': 'Rear Rear Right Outer',
-  'stp': 'Stepney'
+  'stp': 'Stepney', 'STEPNEY': 'Stepney'
 };
 const getDisplayName = (code: string) => displayNames[code] || code;
 
 function App() {
+  const [mode, setMode] = useState<'VEHICLE' | 'TYRE'>('VEHICLE');
+  
+  // VEHICLE MODE STATE
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(null);
   
+  // TYRE MODE STATE
+  const [tyreQuery, setTyreQuery] = useState('');
+  const [tyreSearchResults, setTyreSearchResults] = useState<Tyre[]>([]);
+  const [selectedTyre, setSelectedTyre] = useState<Tyre | null>(null);
+
+  // SHARED STATE
   const [timeline, setTimeline] = useState<TransactionEvent[]>([]);
   const [activeEvent, setActiveEvent] = useState<TransactionEvent | null>(null);
+  
+  const [transactionDetails, setTransactionDetails] = useState<any | null>(null);
+  const [historicalState, setHistoricalState] = useState<HistoricalVehicleState | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [loadingDetails, setLoadingDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // PDF Generation State
+  const [generatingPdf, setGeneratingPdf] = useState(false);
+  const [pdfPagesData, setPdfPagesData] = useState<{ event: TransactionEvent, state: HistoricalVehicleState, details: any }[]>([]);
+  const pdfContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getVehicles()
@@ -57,51 +99,150 @@ function App() {
       });
   }, []);
 
+  const handleTyreSearch = async () => {
+    if (!tyreQuery.trim()) return;
+    try {
+      const res = await searchTyres(tyreQuery);
+      setTyreSearchResults(res);
+    } catch (err) {
+      setError('Unable to search tyres.');
+    }
+  };
+
   useEffect(() => {
-    if (selectedVehicle) {
+    if (mode === 'VEHICLE' && selectedVehicle) {
       setLoadingTimeline(true);
       setActiveEvent(null);
+      setHistoricalState(null);
+      setTransactionDetails(null);
       getTimeline(selectedVehicle.id)
         .then(res => {
-          // Sort descending for display (newest first)
           const sorted = [...res].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
           setTimeline(sorted);
         })
-        .catch(() => {
-          setError('Unable to load vehicle transaction history.');
+        .catch(() => setError('Unable to load vehicle transaction history.'))
+        .finally(() => setLoadingTimeline(false));
+    } else if (mode === 'TYRE' && selectedTyre) {
+      setLoadingTimeline(true);
+      setActiveEvent(null);
+      setHistoricalState(null);
+      setTransactionDetails(null);
+      getTyreTimeline(selectedTyre.id)
+        .then(res => {
+          const sorted = [...res].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+          setTimeline(sorted);
         })
-        .finally(() => {
-          setLoadingTimeline(false);
-        });
+        .catch(() => setError('Unable to load tyre transaction history.'))
+        .finally(() => setLoadingTimeline(false));
     } else {
       setTimeline([]);
     }
-  }, [selectedVehicle]);
+  }, [mode, selectedVehicle, selectedTyre]);
 
-  const handleVehicleSelect = (v: Vehicle) => {
-    setSelectedVehicle(v);
-  };
-
-  const handleEventSelect = (e: TransactionEvent) => {
+  const handleEventSelect = async (e: TransactionEvent) => {
     setActiveEvent(e);
+    setLoadingDetails(true);
+    setHistoricalState(null);
+    setTransactionDetails(null);
+
+    // Identify which vehicle's state to reconstruct
+    const contextVehicleId = e.vehicle.id;
+
+    try {
+      const res = await getTransaction(e.id, e.transactionType, contextVehicleId);
+      setTransactionDetails(res.data);
+      if (res.historicalState) {
+        setHistoricalState(res.historicalState);
+      }
+    } catch (err) {
+      setError('Failed to fetch transaction details.');
+    } finally {
+      setLoadingDetails(false);
+    }
   };
 
-  const renderSlot = (positionCode: string) => {
-    const isFrom = activeEvent?.fromPosition?.positionName === positionCode;
-    const isTo = activeEvent?.toPosition?.positionName === positionCode;
-    const isFilled = isFrom || isTo;
+  const handleGeneratePdf = async () => {
+    if (timeline.length === 0) return;
+    setGeneratingPdf(true);
+    setError(null);
+    try {
+      // Preload ALL historical states and details for all timeline events
+      // To avoid massive parallel requests, we fetch sequentially or chunked.
+      // But they are usually <50 events. Let's do it sequentially to protect DB.
+      const pagesData = [];
+      const chronological = [...timeline].reverse(); // oldest first for PDF
+      
+      for (const ev of chronological) {
+        const res = await getTransaction(ev.id, ev.transactionType, ev.vehicle.id);
+        if (res.historicalState) {
+          pagesData.push({
+            event: ev,
+            state: res.historicalState,
+            details: res.data
+          });
+        }
+      }
+      
+      setPdfPagesData(pagesData);
+    } catch (err) {
+      setError('Failed to preload data for PDF generation.');
+      setGeneratingPdf(false);
+    }
+  };
+
+  // Triggers when pdf pages data is fully populated
+  useEffect(() => {
+    if (generatingPdf && pdfPagesData.length > 0 && pdfContainerRef.current) {
+      // Allow React to paint the hidden PDF elements
+      setTimeout(async () => {
+        try {
+          const title = mode === 'TYRE' 
+            ? `Tyre_${selectedTyre?.serialNo}_History.pdf` 
+            : `Vehicle_${selectedVehicle?.vehicleNumber}_History.pdf`;
+            
+          await generateTransactionReport(pdfContainerRef.current!, title);
+        } catch (err) {
+          console.error(err);
+          setError('PDF generation failed.');
+        } finally {
+          setGeneratingPdf(false);
+          setPdfPagesData([]);
+        }
+      }, 500); // Wait for images/fonts to render
+    }
+  }, [pdfPagesData, generatingPdf]);
+
+  const renderSlot = (positionName: string, state?: HistoricalVehicleState, event?: TransactionEvent) => {
+    const currentState = state || historicalState;
+    const currentEvent = event || activeEvent;
+
+    // Find the position entry by name (display only) to get tyre data and template id
+    const pos = currentState?.positions.find(p => p.positionName === positionName);
+    const isFilled = !!(pos && pos.tyreId && pos.serialNo);
+    const serialNo = pos?.serialNo || '';
+    const positionTemplateId = pos?.positionTemplateId;
+
+    // Determine highlight using the authoritative UUIDs
+    let isFrom = false;
+    let isTo = false;
+    if (currentEvent) {
+      if (currentEvent.fromPosition?.id && positionTemplateId && currentEvent.fromPosition.id === positionTemplateId) {
+        isFrom = true;
+      }
+      if (currentEvent.toPosition?.id && positionTemplateId && currentEvent.toPosition.id === positionTemplateId) {
+        isTo = true;
+      }
+    }
 
     let slotClass = 'tyre-slot';
     if (isFilled) slotClass += ' filled';
     if (isFrom) slotClass += ' highlight-from';
     if (isTo) slotClass += ' highlight-to';
 
-    const displayName = getDisplayName(positionCode);
-    let serialNo = '';
-    if (isFilled && activeEvent) serialNo = activeEvent.tyre.serialNo;
+    const displayName = getDisplayName(positionName);
 
     return (
-      <div className={slotClass} onClick={() => {}}>
+      <div className={slotClass}>
         <span className="tyre-position-label">{displayName}</span>
         {isFilled ? (
           <>
@@ -121,46 +262,154 @@ function App() {
     );
   };
 
+  const renderTruckDiagram = (state?: HistoricalVehicleState, event?: TransactionEvent) => (
+    <div className="vehicle-diagram">
+      <div className="chassis-outline"></div>
+      {/* Front Axle (STEER) */}
+      <div className="axle-row axle-gap-large">
+        {renderSlot('FL', state, event)}
+        {renderSlot('FR', state, event)}
+      </div>
+      {/* Drive Axle 1 (DUMMY AXLE) */}
+      <div className="axle-row axle-gap-small" style={{ marginTop: '2rem' }}>
+        <div className="axle-row axle-gap-inner">
+          {renderSlot('RLO', state, event)}
+          {renderSlot('RLI', state, event)}
+        </div>
+        <div className="axle-row axle-gap-inner">
+          {renderSlot('RRI', state, event)}
+          {renderSlot('RRO', state, event)}
+        </div>
+      </div>
+      {/* Drive Axle 2 (DRIVE AXLE) */}
+      <div className="axle-row axle-gap-small" style={{ marginTop: '0.5rem' }}>
+        <div className="axle-row axle-gap-inner">
+          {renderSlot('RRLO', state, event)}
+          {renderSlot('RRLI', state, event)}
+        </div>
+        <div className="axle-row axle-gap-inner">
+          {renderSlot('RRRI', state, event)}
+          {renderSlot('RRRO', state, event)}
+        </div>
+      </div>
+      {/* Stepney */}
+      <div style={{ marginTop: '3rem', border: '1px dashed var(--border-dark)', padding: '0.5rem', borderRadius: '12px', background: 'var(--bg-color)' }}>
+        <div style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-muted)', textAlign: 'center', marginBottom: '0.5rem', textTransform: 'uppercase' }}>Spare/Stepney</div>
+        {renderSlot('STEPNEY', state, event)}
+        {renderSlot('stp', state, event)}
+      </div>
+    </div>
+  );
+
   return (
     <div className="app-container">
-      <header className="page-header">
-        <h1 className="page-title">Transaction Intelligence</h1>
-        <p className="page-subtitle">Historical Tyre & Vehicle Transaction Explorer</p>
+      <header className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div>
+          <h1 className="page-title">Transaction Intelligence</h1>
+          <p className="page-subtitle">Historical Tyre & Vehicle Transaction Explorer</p>
+        </div>
+        <div className="mode-toggle">
+          <button 
+            className={`btn-toggle ${mode === 'VEHICLE' ? 'active' : ''}`}
+            onClick={() => setMode('VEHICLE')}
+          >
+            Vehicle Mode
+          </button>
+          <button 
+            className={`btn-toggle ${mode === 'TYRE' ? 'active' : ''}`}
+            onClick={() => setMode('TYRE')}
+          >
+            Tyre Mode
+          </button>
+        </div>
       </header>
 
-      {error && <div style={{ color: 'var(--danger)', marginBottom: '1rem' }}>{error}</div>}
+      {error && <div style={{ color: 'var(--danger)', marginBottom: '1rem', padding: '1rem', background: '#ffecec', borderRadius: '8px' }}>{error}</div>}
+      
+      {generatingPdf && (
+        <div style={{ marginBottom: '1rem', padding: '1rem', background: 'var(--primary)', color: 'white', borderRadius: '8px' }}>
+          Preparing PDF Data... Please wait.
+        </div>
+      )}
 
       <div className="main-grid">
         {/* Left Column */}
         <div className="sidebar-section" style={{ height: 'calc(100vh - 120px)' }}>
-          <div className="sidebar-header">Active Truck Units</div>
-          <div className="vehicle-list">
-            {loading ? (
-              <div className="empty-state">Loading vehicles...</div>
-            ) : vehicles.length === 0 ? (
-              <div className="empty-state">No vehicles available.</div>
-            ) : (
-              vehicles.map(v => (
-                <div 
-                  key={v.id} 
-                  className={`vehicle-item ${selectedVehicle?.id === v.id ? 'active' : ''}`}
-                  onClick={() => handleVehicleSelect(v)}
-                >
-                  <div className="vehicle-number">{v.vehicleNumber}</div>
-                  <div className="vehicle-type">{v.vehicleType}</div>
-                </div>
-              ))
-            )}
-          </div>
+          
+          {mode === 'VEHICLE' ? (
+            <>
+              <div className="sidebar-header">Active Truck Units</div>
+              <div className="vehicle-list">
+                {loading ? (
+                  <div className="empty-state">Loading vehicles...</div>
+                ) : vehicles.length === 0 ? (
+                  <div className="empty-state">No vehicles available.</div>
+                ) : (
+                  vehicles.map(v => (
+                    <div 
+                      key={v.id} 
+                      className={`vehicle-item ${selectedVehicle?.id === v.id ? 'active' : ''}`}
+                      onClick={() => setSelectedVehicle(v)}
+                    >
+                      <div className="vehicle-number">{v.vehicleNumber}</div>
+                      <div className="vehicle-type">{v.vehicleType}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="sidebar-header">Tyre Search</div>
+              <div style={{ padding: '1rem' }}>
+                <input 
+                  type="text" 
+                  className="search-input" 
+                  placeholder="Enter Serial No..."
+                  value={tyreQuery}
+                  onChange={(e) => setTyreQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleTyreSearch()}
+                />
+                <button className="btn-search" onClick={handleTyreSearch} style={{ marginTop: '0.5rem', width: '100%' }}>Search</button>
+              </div>
+              <div className="vehicle-list" style={{ flex: '1 1 auto' }}>
+                {tyreSearchResults.length === 0 ? (
+                  <div className="empty-state">Search for a tyre to view history.</div>
+                ) : (
+                  tyreSearchResults.map(t => (
+                    <div 
+                      key={t.id} 
+                      className={`vehicle-item ${selectedTyre?.id === t.id ? 'active' : ''}`}
+                      onClick={() => setSelectedTyre(t)}
+                    >
+                      <div className="vehicle-number">{t.serialNo}</div>
+                      <div className="vehicle-type">Tyre</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </>
+          )}
 
-          <div className="sidebar-header" style={{ borderTop: '1px solid var(--border-color)' }}>Transactions</div>
+          <div className="sidebar-header" style={{ borderTop: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span>Transactions</span>
+            <button 
+              className="btn-pdf" 
+              onClick={handleGeneratePdf} 
+              disabled={timeline.length === 0 || generatingPdf}
+              style={{ fontSize: '0.75rem', padding: '0.25rem 0.5rem' }}
+            >
+              Export PDF
+            </button>
+          </div>
+          
           <div className="transaction-list">
-            {!selectedVehicle ? (
-              <div className="empty-state">Select a vehicle to view its transactions.</div>
+            {(mode === 'VEHICLE' && !selectedVehicle) || (mode === 'TYRE' && !selectedTyre) ? (
+              <div className="empty-state">Select an item to view its transactions.</div>
             ) : loadingTimeline ? (
               <div className="empty-state">Loading transaction history...</div>
             ) : timeline.length === 0 ? (
-              <div className="empty-state">No transaction history available for this vehicle.</div>
+              <div className="empty-state">No transaction history available.</div>
             ) : (
               timeline.map(tx => (
                 <div 
@@ -171,6 +420,7 @@ function App() {
                   <div className="tx-date">{format(new Date(tx.timestamp), 'dd MMM yyyy, HH:mm')}</div>
                   <div className={`tx-type ${tx.transactionType}`}>{tx.transactionType}</div>
                   <div className="tx-tyre">Tyre: {tx.tyre.serialNo}</div>
+                  <div className="tx-tyre">Veh: {tx.vehicle.vehicleNumber}</div>
                   
                   {tx.transactionType === 'ROTATION' && tx.fromPosition && tx.toPosition && (
                     <div className="tx-positions">
@@ -197,52 +447,22 @@ function App() {
         <div className="content-area">
           <div className="layout-panel">
             <div className="layout-header">
-              <h2 className="layout-title">Vehicle Layout</h2>
-              <p className="layout-subtitle">Select a transaction to view affected positions</p>
+              <h2 className="layout-title">Historical Vehicle Layout</h2>
+              <p className="layout-subtitle">
+                {historicalState ? `Snapshot: ${format(new Date(historicalState.timestamp), 'dd MMM yyyy, HH:mm:ss')}` : 'Select a transaction to view affected positions'}
+              </p>
             </div>
             
-            <div className="vehicle-diagram">
-              <div className="chassis-outline"></div>
-              
-              {/* Front Axle */}
-              <div className="axle-row axle-gap-large">
-                {renderSlot('FL')}
-                {renderSlot('FR')}
-              </div>
-              
-              {/* Drive Axle 1 */}
-              <div className="axle-row axle-gap-small" style={{ marginTop: '2rem' }}>
-                <div className="axle-row axle-gap-inner">
-                  {renderSlot('RLO')}
-                  {renderSlot('RLI')}
-                </div>
-                <div className="axle-row axle-gap-inner">
-                  {renderSlot('RRI')}
-                  {renderSlot('RRO')}
-                </div>
-              </div>
-              
-              {/* Drive Axle 2 */}
-              <div className="axle-row axle-gap-small" style={{ marginTop: '0.5rem' }}>
-                <div className="axle-row axle-gap-inner">
-                  {renderSlot('RRLO')}
-                  {renderSlot('RRLI')}
-                </div>
-                <div className="axle-row axle-gap-inner">
-                  {renderSlot('RRRI')}
-                  {renderSlot('RRRO')}
-                </div>
-              </div>
-
-              {/* Stepney */}
-              <div style={{ marginTop: '3rem', border: '1px dashed var(--border-dark)', padding: '0.5rem', borderRadius: '12px', background: 'var(--bg-color)' }}>
-                <div style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-muted)', textAlign: 'center', marginBottom: '0.5rem', textTransform: 'uppercase' }}>Spare/Stepney</div>
-                {renderSlot('stp')}
-              </div>
-            </div>
+            {loadingDetails ? (
+              <div className="empty-state" style={{ minHeight: '400px' }}>Reconstructing historical state...</div>
+            ) : historicalState ? (
+              renderTruckDiagram(historicalState, activeEvent ?? undefined)
+            ) : (
+              <div className="empty-state" style={{ minHeight: '400px' }}>No historical state selected.</div>
+            )}
           </div>
 
-          {activeEvent && (
+          {activeEvent && transactionDetails && (
             <div className="details-panel">
               <div className="details-header">
                 <h3 className="details-title">{activeEvent.transactionType} Details</h3>
@@ -256,9 +476,22 @@ function App() {
                 </div>
                 
                 <div className="detail-group">
-                  <span className="detail-label">Vehicle</span>
+                  <span className="detail-label">Primary Vehicle</span>
                   <span className="detail-value">{activeEvent.vehicle.vehicleNumber}</span>
                 </div>
+
+                {activeEvent.fromVehicle && activeEvent.toVehicle && activeEvent.fromVehicle.id !== activeEvent.toVehicle.id && (
+                  <>
+                    <div className="detail-group">
+                      <span className="detail-label">From Vehicle</span>
+                      <span className="detail-value">{activeEvent.fromVehicle.vehicleNumber}</span>
+                    </div>
+                    <div className="detail-group">
+                      <span className="detail-label">To Vehicle</span>
+                      <span className="detail-value">{activeEvent.toVehicle.vehicleNumber}</span>
+                    </div>
+                  </>
+                )}
                 
                 {activeEvent.fromPosition && (
                   <div className="detail-group">
@@ -299,6 +532,51 @@ function App() {
             </div>
           )}
         </div>
+      </div>
+
+      {/* Hidden PDF Container */}
+      <div 
+        ref={pdfContainerRef} 
+        style={{ 
+          position: 'absolute', top: '-9999px', left: '-9999px', 
+          width: '800px', backgroundColor: '#fff', color: '#000' 
+        }}
+      >
+        {pdfPagesData.map((page, idx) => (
+          <div key={idx} className="pdf-page-container" style={{ padding: '40px', backgroundColor: '#ffffff', minHeight: '1120px' }}>
+            <h1 style={{ fontSize: '24px', borderBottom: '2px solid #000', paddingBottom: '10px', marginBottom: '20px' }}>
+              Transaction Intelligence Report
+            </h1>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
+              <div>
+                <strong>Date:</strong> {format(new Date(page.event.timestamp), 'dd MMM yyyy, HH:mm')}
+              </div>
+              <div>
+                <strong>Type:</strong> <span style={{ textTransform: 'uppercase', fontWeight: 'bold' }}>{page.event.transactionType}</span>
+              </div>
+            </div>
+            
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '20px' }}>
+              <div><strong>Tyre:</strong> {page.event.tyre.serialNo}</div>
+              <div><strong>Vehicle:</strong> {page.event.vehicle.vehicleNumber}</div>
+            </div>
+
+            <div style={{ margin: '40px 0' }}>
+              <h3 style={{ marginBottom: '10px' }}>Historical Snapshot Layout</h3>
+              {renderTruckDiagram(page.state, page.event)}
+            </div>
+
+            <div style={{ marginTop: '20px', borderTop: '1px solid #ccc', paddingTop: '20px' }}>
+              <h3>Transaction Details</h3>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '10px' }}>
+                <div><strong>Odometer:</strong> {page.event.odometer != null ? `${page.event.odometer} KM` : 'N/A'}</div>
+                <div><strong>From Pos:</strong> {page.event.fromPosition ? getDisplayName(page.event.fromPosition.positionName) : 'N/A'}</div>
+                <div><strong>To Pos:</strong> {page.event.toPosition ? getDisplayName(page.event.toPosition.positionName) : 'N/A'}</div>
+                <div><strong>Removal Reason:</strong> {page.event.metadata?.removalReason || 'N/A'}</div>
+              </div>
+            </div>
+          </div>
+        ))}
       </div>
     </div>
   );

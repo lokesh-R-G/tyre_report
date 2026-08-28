@@ -3,6 +3,7 @@ import cors from 'cors';
 import { prisma } from './db/prisma';
 import timelineRouter from './timeline';
 import transactionRouter from './transaction';
+import tyreRouter from './tyre';
 
 const app = express();
 app.use(cors());
@@ -38,6 +39,9 @@ app.get('/api/transaction-intelligence/vehicles', async (req, res) => {
 
 app.use('/api/transaction-intelligence/vehicles', timelineRouter);
 app.use('/api/transaction-intelligence/transactions', transactionRouter);
+
+// Mount tyre router
+app.use('/api/transaction-intelligence/tyres', tyreRouter);
 
 const PORT = process.env.PORT || 3001;
 app.listen(PORT, () => {

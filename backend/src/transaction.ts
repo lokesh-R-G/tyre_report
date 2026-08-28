@@ -1,13 +1,22 @@
 import express from 'express';
 import { prisma } from './db/prisma';
+import { reconstructHistoricalState } from './reconstruction';
 
 const router = express.Router();
 
 router.get('/:transactionId', async (req, res) => {
   const { transactionId } = req.params;
-  const { type } = req.query;
+  const { type, vehicleId } = req.query;
 
   try {
+    let historicalState = null;
+    if (vehicleId && typeof vehicleId === 'string') {
+      try {
+        historicalState = await reconstructHistoricalState(vehicleId, transactionId);
+      } catch (err) {
+        console.error('Failed to reconstruct historical state:', err);
+      }
+    }
     if (type === 'INSTALLATION') {
       const installation = await prisma.installation.findUnique({
         where: { id: transactionId },
@@ -24,7 +33,8 @@ router.get('/:transactionId', async (req, res) => {
       }
       return res.json({
         type: 'INSTALLATION',
-        data: installation
+        data: installation,
+        historicalState
       });
     }
 
@@ -49,7 +59,8 @@ router.get('/:transactionId', async (req, res) => {
         data: {
           ...removal,
           tyre: removal.installation.tyre
-        }
+        },
+        historicalState
       });
     }
 
@@ -101,7 +112,8 @@ router.get('/:transactionId', async (req, res) => {
         data: {
           ...rotation,
           items: enhancedItems
-        }
+        },
+        historicalState
       });
     }
 

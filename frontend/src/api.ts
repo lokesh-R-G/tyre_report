@@ -14,7 +14,18 @@ export const getTimeline = async (vehicleId: string) => {
   return res.data;
 };
 
-export const getTransaction = async (transactionId: string, type: string) => {
-  const res = await api.get(`/transactions/${transactionId}?type=${type}`);
+export const getTransaction = async (transactionId: string, type: string, vehicleId?: string) => {
+  const url = vehicleId ? `/transactions/${transactionId}?type=${type}&vehicleId=${vehicleId}` : `/transactions/${transactionId}?type=${type}`;
+  const res = await api.get(url);
+  return res.data;
+};
+
+export const searchTyres = async (q: string) => {
+  const res = await api.get(`/tyres/search?q=${encodeURIComponent(q)}`);
+  return res.data;
+};
+
+export const getTyreTimeline = async (tyreId: string) => {
+  const res = await api.get(`/tyres/${tyreId}/timeline`);
   return res.data;
 };
